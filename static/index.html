@@ -1,0 +1,204 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>mboxq</title>
+<style>
+    body {
+        font: 14px/1.4 system-ui;
+        margin: 2rem;
+        max-width: 900px;
+        background: #0e0e10;
+        color: #e8e8ea;
+    }
+
+    input {
+        padding: .4rem;
+        margin-right: .5rem;
+        background: #1a1a1d;
+        color: #e8e8ea;
+        border: 1px solid #333;
+        border-radius: 4px;
+    }
+
+    button {
+        padding: .4rem .8rem;
+        background: #2a2a2f;
+        color: #e8e8ea;
+        border: 1px solid #444;
+        border-radius: 4px;
+        cursor: pointer;
+    }
+
+    button:hover {
+        background: #3a3a40;
+    }
+
+    .row {
+        padding: .5rem 0;
+        border-bottom: 1px solid #2a2a2f;
+        cursor: pointer;
+    }
+
+    .row:hover {
+        background: #1a1a1d;
+    }
+
+    .meta {
+        color: #888;
+        font-size: 12px;
+    }
+
+    .pane {
+        display: none;
+        white-space: pre-wrap;
+        background: #18181b;
+        padding: 1rem;
+        border: 1px solid #2a2a2f;
+        border-radius: 4px;
+        color: #e8e8ea;
+        max-height: 70vh;
+        overflow: auto;
+    }
+
+    .thread-item {
+        padding: .5rem;
+        border-bottom: 1px solid #2a2a2f;
+        cursor: pointer;
+    }
+
+    .thread-item:hover {
+        background: #1a1a1d;
+    }
+
+    .thread-item.current {
+        background: #2a2a3f;
+    }
+
+    .att-item {
+        padding: .4rem 0;
+        border-bottom: 1px solid #2a2a2f;
+    }
+
+    .att-item a {
+        color: #7aa2f7;
+        text-decoration: none;
+    }
+
+    .att-item a:hover {
+        text-decoration: underline;
+    }
+</style>
+<h1>mboxq</h1>
+<div>
+    <input id="from" placeholder="from (email)">
+    <input id="after" placeholder="after YYYY-MM-DD">
+    <input id="before" placeholder="before YYYY-MM-DD">
+    <input id="q" placeholder="search terms">
+    <button onclick="run()">search</button>
+</div>
+<div id="results"></div>
+<div id="viewer" style="display:none; margin-top:1rem;">
+    <div style="margin-bottom:.5rem;">
+        <button onclick="showTab('thread')">Thread</button>
+        <button onclick="showTab('headers')">Headers</button>
+        <button onclick="showTab('text')">Text</button>
+        <button onclick="showTab('html')">HTML</button>
+        <button onclick="showTab('raw')">Raw</button>
+        <button onclick="showTab('attachments')">Attachments</button>
+        <button onclick="downloadEml()">Download .eml</button>
+    </div>
+    <div id="pane-thread" class="pane"></div>
+    <pre id="pane-headers" class="pane"></pre>
+    <pre id="pane-text" class="pane"></pre>
+    <iframe id="pane-html" class="pane" sandbox=""
+        style="width:100%; height:70vh; border:1px solid #2a2a2f; border-radius:4px; background:#fff;"></iframe>
+    <pre id="pane-raw" class="pane"></pre>
+    <div id="pane-attachments" class="pane"></div>
+</div>
+<script>
+    let currentId = null;
+
+    async function run() {
+        const p = new URLSearchParams();
+        for (const k of ['from', 'after', 'before', 'q']) {
+            const v = document.getElementById(k).value.trim();
+            if (v) p.set(k, v);
+        }
+        const r = await fetch('/api/search?' + p);
+        const list = await r.json();
+        const el = document.getElementById('results');
+        el.innerHTML = '';
+        for (const m of list) {
+            const d = m.date ? new Date(m.date * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+            const row = document.createElement('div');
+            row.className = 'row';
+            row.innerHTML = `<div><b>${esc(m.subject || '(no subject)')}</b></div>
+                     <div class="meta">${esc(m.from_addr)} • ${d}</div>`;
+            row.onclick = () => openMsg(m.id);
+            el.appendChild(row);
+        }
+    }
+
+    async function openMsg(id) {
+        currentId = id;
+        document.getElementById('viewer').style.display = 'block';
+
+        const full = await (await fetch(`/api/message/${id}/full`)).json();
+        const raw = await (await fetch(`/api/message/${id}/raw`)).text();
+        const msg = await (await fetch(`/api/message/${id}`)).json();
+        const thread = await (await fetch(`/api/message/${id}/thread`)).json();
+
+        document.getElementById('pane-headers').textContent =
+            full.headers.map(([k, v]) => `${k}: ${v}`).join('\n');
+        document.getElementById('pane-text').textContent = full.text || '(no text part)';
+        document.getElementById('pane-raw').textContent = raw;
+        document.getElementById('pane-html').srcdoc = full.html || '<em>(no html part)</em>';
+
+        // attachments with download links
+        const attEl = document.getElementById('pane-attachments');
+        if (!msg.attachments || msg.attachments.length === 0) {
+            attEl.innerHTML = '<em>(none)</em>';
+        } else {
+            attEl.innerHTML = msg.attachments.map(a =>
+                `<div class="att-item">
+                    <a href="/api/message/${id}/attachment/${a.part_index}" download="${esc(a.filename)}">${esc(a.filename)}</a>
+                    <span class="meta"> — ${esc(a.mime_type)} — ${fmtSize(a.size)}</span>
+                </div>`
+            ).join('');
+        }
+
+        // thread list
+        const threadEl = document.getElementById('pane-thread');
+        if (!thread || thread.length === 0) {
+            threadEl.innerHTML = '<em>(no thread)</em>';
+        } else {
+            threadEl.innerHTML = thread.map(m => {
+                const d = m.date ? new Date(m.date * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
+                const cls = m.id === id ? 'thread-item current' : 'thread-item';
+                return `<div class="${cls}" onclick="openMsg(${m.id})">
+                    <div><b>${esc(m.subject || '(no subject)')}</b></div>
+                    <div class="meta">${esc(m.from_addr)} • ${d}</div>
+                </div>`;
+            }).join('');
+        }
+
+        showTab('text');
+    }
+
+    function showTab(name) {
+        for (const el of document.querySelectorAll('.pane')) el.style.display = 'none';
+        document.getElementById('pane-' + name).style.display = 'block';
+    }
+
+    function downloadEml() {
+        if (currentId === null) return;
+        window.location.href = `/api/message/${currentId}/eml`;
+    }
+
+    function fmtSize(n) {
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1024 / 1024).toFixed(1) + ' MB';
+    }
+
+    function esc(s) { return (s || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+</script>
