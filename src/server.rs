@@ -34,7 +34,7 @@ async fn api_search(state: web::Data<Arc<AppState>>, q: web::Query<Query>) -> im
     );
     match res {
         Ok(mut v) => {
-            v.truncate(q.limit.unwrap_or(100));
+            v.truncate(q.limit.unwrap_or(500));
             HttpResponse::Ok().json(v)
         }
         Err(e) => HttpResponse::InternalServerError().body(e.to_string()),

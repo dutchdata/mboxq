@@ -36,6 +36,9 @@
         padding: .5rem 0;
         border-bottom: 1px solid #2a2a2f;
         cursor: pointer;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
     }
 
     .row:hover {
@@ -93,6 +96,7 @@
     <input id="after" placeholder="after YYYY-MM-DD">
     <input id="before" placeholder="before YYYY-MM-DD">
     <input id="q" placeholder="search terms">
+    <label style="color:#888;"><input type="checkbox" id="hasatt"> has attachment</label>
     <button onclick="run()">search</button>
 </div>
 <div id="results"></div>
@@ -123,16 +127,25 @@
             const v = document.getElementById(k).value.trim();
             if (v) p.set(k, v);
         }
+        if (document.getElementById('hasatt').checked) p.set('hasatt', '1');
+        history.replaceState(null, '', '?' + p.toString());
         const r = await fetch('/api/search?' + p);
-        const list = await r.json();
+        let list = await r.json();
+        if (document.getElementById('hasatt').checked) {
+            list = list.filter(m => m.attachments && m.attachments.length > 0);
+        }
         const el = document.getElementById('results');
         el.innerHTML = '';
         for (const m of list) {
             const d = m.date ? new Date(m.date * 1000).toISOString().slice(0, 16).replace('T', ' ') : '';
             const row = document.createElement('div');
             row.className = 'row';
-            row.innerHTML = `<div><b>${esc(m.subject || '(no subject)')}</b></div>
-                     <div class="meta">${esc(m.from_addr)} • ${d}</div>`;
+            const att = (m.attachments && m.attachments.length) ? `<span>📎${m.attachments.length}</span>` : '<span></span>';
+            row.innerHTML = `<div>
+                   <div><b>${esc(m.subject || '(no subject)')}</b></div>
+                   <div class="meta">${esc(m.from_addr)} • ${d}</div>
+                 </div>
+                 ${att}`;
             row.onclick = () => openMsg(m.id);
             el.appendChild(row);
         }
@@ -201,4 +214,13 @@
     }
 
     function esc(s) { return (s || '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
+    window.addEventListener('DOMContentLoaded', () => {
+        const params = new URLSearchParams(location.search);
+        for (const k of ['from', 'after', 'before', 'q']) {
+            const v = params.get(k);
+            if (v) document.getElementById(k).value = v;
+        }
+        if (params.get('hasatt') === '1') document.getElementById('hasatt').checked = true;
+        if ([...params.keys()].length) run();
+    });
 </script>
